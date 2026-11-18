@@ -1072,6 +1072,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # Automatically export QC PDFs if enabled and step produces visual QC artifacts
     export_qc_enabled = (
         args.export_qc
+        or bool(args.reports_dir)
         or os.environ.get("EXPORT_QC_PDFS", "").lower() in ("true", "1", "yes")
     )
     dest_reports_dir = main_config.get("reports_dir")
