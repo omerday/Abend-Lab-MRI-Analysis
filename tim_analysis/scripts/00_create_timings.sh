@@ -150,6 +150,8 @@ for i in $(seq 1 "${RUNS}"); do
         echo $(cat "timings/anticipation_scr_amp_run-${i}.txt") >> timings/anticipation_scr_amp.1D
         rm -f timings/anticipation_scr_amp_run-*.txt
 
+        awk -v lag_val="${LAG}" '($1 % 10) >= 1 && ($1 % 10) <= 4 { line = (line ? line " " : "") ($2 - lag_val) "*" $3 } END { print (line != "" ? line : "*") }' "anticipation_scr_amplitude_run-${i}.txt" >> timings/anticipation_scr_amp_4bins.1D
+
         awk -v lag_val="${LAG}" '{print ($2 - lag_val) "*" ($1 % 10)}' "anticipation_scr_amplitude_run-${i}.txt" > "timings/anticipation_1234_amp_run-${i}.txt"
         echo $(cat "timings/anticipation_1234_amp_run-${i}.txt") >> timings/anticipation_1234_amp.1D
         rm -f timings/anticipation_1234*.txt

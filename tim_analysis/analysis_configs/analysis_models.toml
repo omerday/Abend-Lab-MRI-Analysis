@@ -504,3 +504,45 @@ glt = [
     { label = "med_vs_low", sym = "antic_level : 1*med -1*low" },
     { label = "linear_trend", sym = "antic_level : -1*low + 0*med + 1*high" },
 ]
+
+# --- Model: Unified SCR Model (2s-bin Anticipation + 6s Pain + Baseline Protection) ---
+[unified_scr_model]
+description = "Unified SCR GLM: 2s-step anticipation SCR (0-8s, BLOCK(2,1)), 6s pain SCR (4s-win Ledalab, BLOCK(6,1)), plus unmodulated 9s post-pain."
+stim_files = [
+    "timings/anticipation_scr_amp_4bins.1D",
+    "timings/pain_scr_amp.1D",
+    "timings/post_pain.1D",
+]
+stim_labels = [
+    "antic_scr",
+    "pain_scr",
+    "post_pain",
+]
+stim_types = ["AM2", "AM2", "times"]
+basis_multi = [
+    "BLOCK(2,1)",
+    "BLOCK(6,1)",
+    "BLOCK(9,1)",
+]
+requires_scr = true
+glt = [
+    { sym = "pain_scr[1] -antic_scr[1]", label = "pain-vs-antic-scr-slope" },
+]
+
+[[unified_scr_model.group_analyses]]
+name = "antic_scr_slope"
+type = "3dttest++"
+description = "Group one-sample t-test for 2s-binned anticipatory SCR modulation (#1 slope)."
+groups = ["TIM"]
+sessions = [1]
+contrast = "antic_scr#1_Coef"
+setA_label = "ANTIC_SCR"
+
+[[unified_scr_model.group_analyses]]
+name = "pain_scr_slope"
+type = "3dttest++"
+description = "Group one-sample t-test for 6s pain SCR modulation (#1 slope)."
+groups = ["TIM"]
+sessions = [1]
+contrast = "pain_scr#1_Coef"
+setA_label = "PAIN_SCR"
