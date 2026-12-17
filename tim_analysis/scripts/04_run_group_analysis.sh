@@ -225,6 +225,38 @@ print_subheader "Generating report images with @chauffeur_afni"
 CHAUFFEUR_DIR="${OUTPUT_PREFIX}_images"
 mkdir -p "${CHAUFFEUR_DIR}"
 
+# Determine cluster-size threshold from ClustSim NN2 bisided table (pthr=0.001, alpha=0.05)
+CSIM_PTHR="0.001"
+CSIM_ALPHA="0.05"
+THR_PVAL="0.005"
+CLUST_NVOX="35"
+
+CSIM_FILE=""
+for candidate in \
+    "${OUTPUT_PREFIX}.CSimA.NN2_bisided.1D" \
+    "${OUTPUT_PREFIX}_ClustSim.NN2_bisided.1D"; do
+    if [[ -f "${candidate}" ]]; then
+        CSIM_FILE="${candidate}"
+        break
+    fi
+done
+
+if [[ -n "${CSIM_FILE}" ]]; then
+    CSIM_RAW=$(1d_tool.py -infile "${CSIM_FILE}" -csim_pthr "${CSIM_PTHR}" -csim_alpha "${CSIM_ALPHA}" -csim_show_clustsize -verb 0 2>/dev/null | xargs || true)
+    if [[ "${CSIM_RAW}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+        CSIM_NVOX=$(awk -v v="${CSIM_RAW}" 'BEGIN { print (v == int(v) ? int(v) : int(v) + 1) }')
+        if [[ "${CSIM_NVOX}" -gt 0 ]]; then
+            THR_PVAL="${CSIM_PTHR}"
+            CLUST_NVOX="${CSIM_NVOX}"
+            log_info "Using ClustSim threshold from ${CSIM_FILE}: pthr=${THR_PVAL}, alpha=${CSIM_ALPHA} -> NN=2 bisided clust_nvox=${CLUST_NVOX}"
+        fi
+    else
+        log_warn "Could not parse cluster size from ${CSIM_FILE} (got '${CSIM_RAW}'). Falling back to pthr=${THR_PVAL}, clust_nvox=${CLUST_NVOX}."
+    fi
+else
+    log_warn "ClustSim NN2_bisided.1D file not found. Falling back to pthr=${THR_PVAL}, clust_nvox=${CLUST_NVOX}."
+fi
+
 if [[ -f "${OUTPUT_PREFIX}+tlrc.HEAD" ]]; then
     # Get all sub-brick labels
     LABELS=$(3dinfo -label "${OUTPUT_PREFIX}+tlrc")
@@ -301,7 +333,7 @@ if [[ -f "${OUTPUT_PREFIX}+tlrc.HEAD" ]]; then
                 -box_focus_slices   AMASK_FOCUS_ULAY \
                 ${FUNC_RANGE_ARG[@]+"${FUNC_RANGE_ARG[@]}"} \
                 -cbar               Reds_and_Blues_Inv \
-                -thr_olay_p2stat    0.005 \
+                -thr_olay_p2stat    "${THR_PVAL}" \
                 -thr_olay_pside     bisided \
                 -olay_alpha         Yes \
                 -olay_boxed         Yes \
@@ -311,7 +343,7 @@ if [[ -f "${OUTPUT_PREFIX}+tlrc.HEAD" ]]; then
                 -label_color        black \
                 -set_dicom_xyz      -20 -8 -16 \
                 -delta_slices       6 15 10 \
-                -clusterize         "-NN 2 -clust_nvox 35" \
+                -clusterize         "-NN 2 -clust_nvox ${CLUST_NVOX}" \
                 -prefix             "${CHAUFFEUR_DIR}/${SAFE_NAME}" \
                 -set_xhairs         OFF \
                 -label_mode         1 \
