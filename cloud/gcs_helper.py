@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import zipfile
 from typing import Any, List, Optional, Tuple
 
@@ -340,13 +341,18 @@ def gcs_sync_down(gcs_prefix: str, local_dir: str, exclude_regex: Optional[str] 
         return False
 
 
-def gcs_sync_up(local_dir: str, gcs_prefix: str, exclude_regex: Optional[str] = None) -> bool:
+def gcs_sync_up(
+    local_dir: str,
+    gcs_prefix: str,
+    exclude_regex: Optional[str] = None,
+    max_retries: int = 3,
+) -> bool:
     """
     Recursively sync a local directory up to a GCS prefix.
 
-    Attempts high-speed CLI acceleration using `gcloud storage rsync -r`.
-    Falls back cleanly to the Python `google.cloud.storage` SDK with complete
-    exception handling.
+    Attempts high-speed CLI acceleration using `gcloud storage rsync -r` with
+    retries and exponential backoff. Falls back cleanly to the Python
+    `google.cloud.storage` SDK (also with per-file retries) if the CLI fails.
 
     Parameters
     ----------
@@ -356,6 +362,8 @@ def gcs_sync_up(local_dir: str, gcs_prefix: str, exclude_regex: Optional[str] = 
         Target GCS URI prefix.
     exclude_regex : Optional[str]
         Optional regular expression for paths to exclude.
+    max_retries : int
+        Number of attempts per transfer operation before giving up (default 3).
 
     Returns
     -------
@@ -365,15 +373,27 @@ def gcs_sync_up(local_dir: str, gcs_prefix: str, exclude_regex: Optional[str] = 
     if not os.path.exists(local_dir):
         return False
     gcs_prefix = normalize_gcs_uri(gcs_prefix)
+    attempts = max(1, int(max_retries))
 
     if _has_gcloud_storage():
         cmd = ["gcloud", "storage", "rsync", "-r"]
         if exclude_regex:
             cmd.extend(["--exclude", exclude_regex])
         cmd.extend([local_dir, gcs_prefix])
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
-        if res.returncode == 0:
-            return True
+        for attempt in range(1, attempts + 1):
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+            if res.returncode == 0:
+                return True
+            logger.warning(
+                "gcloud storage rsync attempt %d/%d failed for %s (exit %d): %s",
+                attempt,
+                attempts,
+                gcs_prefix,
+                res.returncode,
+                (res.stdout or "").strip()[-400:],
+            )
+            if attempt < attempts:
+                time.sleep(2 ** attempt)
 
     try:
         from google.cloud import storage
@@ -390,7 +410,25 @@ def gcs_sync_up(local_dir: str, gcs_prefix: str, exclude_regex: Optional[str] = 
                 if pattern and pattern.search(rel_path):
                     continue
                 blob = bucket.blob(prefix_slash + rel_path)
-                blob.upload_from_filename(full_path)
+                last_exc: Optional[Exception] = None
+                for attempt in range(1, attempts + 1):
+                    try:
+                        blob.upload_from_filename(full_path)
+                        last_exc = None
+                        break
+                    except Exception as exc:
+                        last_exc = exc
+                        logger.warning(
+                            "GCS upload attempt %d/%d failed for %s: %s",
+                            attempt,
+                            attempts,
+                            prefix_slash + rel_path,
+                            exc,
+                        )
+                        if attempt < attempts:
+                            time.sleep(2 ** attempt)
+                if last_exc is not None:
+                    raise last_exc
         return True
     except Exception as e:
         logger.warning("GCS sync up failed for %s: %s", gcs_prefix, e)

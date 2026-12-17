@@ -232,7 +232,8 @@ def stage_out_step(
         perm_timings = join_uri(perm_output_root, subject_id, session_prefix, "timings")
         if is_gcs_uri(perm_output_root):
             console.log(f"[cyan]Syncing {subject_id} ({session_prefix}) [timings] to GCS...[/]")
-            gcs_sync_up(local_timings, perm_timings)
+            if not gcs_sync_up(local_timings, perm_timings):
+                raise RuntimeError(f"Failed to upload timings to GCS: {perm_timings}")
         elif active_output_dir != perm_output_root:
             os.makedirs(perm_timings, exist_ok=True)
             subprocess.run(["rsync", "-av", "--update", f"{local_timings}/", f"{perm_timings}/"], check=True)
@@ -263,7 +264,8 @@ def stage_out_step(
 
         if is_gcs_uri(perm_output_root):
             console.log(f"[cyan]Uploading {subject_id} ({session_prefix}) [{label}] output to GCS ({perm_path})...[/]")
-            gcs_sync_up(local_path, perm_path)
+            if not gcs_sync_up(local_path, perm_path):
+                raise RuntimeError(f"Failed to upload {label} output to GCS: {perm_path}")
             if step_name == "glm" and config.get("cleanup_scratch", True):
                 shutil.rmtree(local_path, ignore_errors=True)
         else:
@@ -578,6 +580,16 @@ def process_subject(
         cleanup_subject_scratch(subject_id, active_output_dir, active_input_dir, main_config)
 
 
+def _afni_dataset_exists(dataset_path: str) -> bool:
+    """Return True iff an AFNI dataset has both its .HEAD and .BRIK/.BRIK.gz data file."""
+    base = dataset_path.split("[")[0]
+    if base.endswith(".HEAD"):
+        base = base[:-len(".HEAD")]
+    return os.path.exists(f"{base}.HEAD") and (
+        os.path.exists(f"{base}.BRIK") or os.path.exists(f"{base}.BRIK.gz")
+    )
+
+
 def _stage_group_subject_files(
     config: Dict[str, Any],
     scratch_root: str,
@@ -598,14 +610,14 @@ def _stage_group_subject_files(
     local_glm_dir = os.path.join(local_out_root, rel_glm)
 
     mask_head = os.path.join(local_preproc_dir, f"mask_epi_anat.{sub_id}_preproc+tlrc.HEAD")
-    if not os.path.exists(mask_head):
+    if not _afni_dataset_exists(mask_head):
         gcs_mask_pattern = join_uri(
             perm_output, rel_preproc.replace(os.sep, "/"), f"mask_epi_anat.{sub_id}_preproc+tlrc.*"
         )
         gcs_download_wildcard(gcs_mask_pattern, local_preproc_dir)
 
     stats_head = os.path.join(local_glm_dir, f"stats.{sub_id}_{analysis_name}+tlrc.HEAD")
-    if not os.path.exists(stats_head):
+    if not _afni_dataset_exists(stats_head):
         gcs_stats_pattern = join_uri(
             perm_output, rel_glm.replace(os.sep, "/"), f"stats.{sub_id}_{analysis_name}+tlrc.*"
         )
@@ -699,10 +711,10 @@ def _run_single_group_analysis(
                     f"{sub_info['id']}_preproc.results",
                     f"mask_epi_anat.{sub_info['id']}_preproc+tlrc.HEAD",
                 )
-                if os.path.exists(mask_path):
+                if _afni_dataset_exists(mask_path):
                     mask_files.append(mask_path.replace(".HEAD", ""))
                 else:
-                    console.log(f"[yellow]Warning:[/] Mask file not found: {mask_path}")
+                    console.log(f"[yellow]Warning:[/] Complete mask dataset (.HEAD + .BRIK/.BRIK.gz) not found: {mask_path}")
 
         if not mask_files:
             console.log("[red]Error:[/] No mask files found.")
@@ -760,8 +772,8 @@ def _run_single_group_analysis(
                                 f"{sub_info['id']}_{analysis_name}.results",
                                 f"stats.{sub_info['id']}_{analysis_name}+tlrc[{contrast_name}]",
                             )
-                            if not os.path.exists(stats_file.split("[")[0] + ".HEAD"):
-                                console.log(f"[yellow]Warning:[/] Stats file not found: {stats_file}")
+                            if not _afni_dataset_exists(stats_file):
+                                console.log(f"[yellow]Warning:[/] Complete stats dataset (.HEAD + .BRIK/.BRIK.gz) not found: {stats_file}")
                                 continue
 
                             row_data = {
@@ -809,11 +821,15 @@ def _run_single_group_analysis(
                         f"{sub_info['id']}_{analysis_name}.results",
                         f"stats.{sub_info['id']}_{analysis_name}+tlrc[{contrast_name}]",
                     )
-                    if not os.path.exists(stats_file.split("[")[0] + ".HEAD"):
-                        console.log(f"[yellow]Warning:[/] Stats file not found: {stats_file}")
+                    if not _afni_dataset_exists(stats_file):
+                        console.log(f"[yellow]Warning:[/] Complete stats dataset (.HEAD + .BRIK/.BRIK.gz) not found: {stats_file}")
                         continue
                     setA_files.append(sub_info["id"])
                     setA_files.append(f"{stats_file}")
+
+            if not setA_files:
+                console.log("[red]Error:[/] No valid stats datasets found for 3dttest++.")
+                return False
 
             command.extend(["--setA_label", setA_label, "--setA_files", " ".join(setA_files)])
 
@@ -849,7 +865,9 @@ def _run_single_group_analysis(
 
             if is_gcs_uri(perm_output_dir):
                 console.log(f"[cyan]Uploading group analysis results to GCS ({perm_output_dir})...[/]")
-                gcs_sync_up(active_output_dir, perm_output_dir)
+                if not gcs_sync_up(active_output_dir, perm_output_dir):
+                    console.log(f"[bold red]ERROR:[/] Failed to upload group analysis results to GCS: {perm_output_dir}")
+                    return False
                 console.log(f"[bold green]SUCCESS:[/] Results preserved in: {perm_output_dir}")
             elif active_output_dir != perm_output_dir:
                 console.log("[cyan]Syncing group analysis results to permanent output drive...[/]")
@@ -858,6 +876,13 @@ def _run_single_group_analysis(
             return True
 
         console.log(f"[bold red]ERROR:[/] Group analysis failed. Check log: {log_file_path}")
+        if os.path.exists(log_file_path):
+            try:
+                with open(log_file_path, "r", errors="replace") as lf:
+                    tail_lines = lf.readlines()[-30:]
+                console.log("[red]--- Last 30 lines of group analysis log ---[/]\n" + "".join(tail_lines))
+            except Exception:
+                pass
         return False
 
     finally:
